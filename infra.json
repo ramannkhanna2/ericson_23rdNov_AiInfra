@@ -1,0 +1,218 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Day 9 disposable single-node Kubernetes lab, no inbound access",
+  "Parameters": {
+    "UbuntuAmi": {
+      "Type": "AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>",
+      "Default": "/aws/service/canonical/ubuntu/server/noble/stable/current/amd64/hvm/ebs-gp3/ami-id"
+    }
+  },
+  "Resources": {
+    "Vpc": {
+      "Type": "AWS::EC2::VPC",
+      "Properties": {
+        "CidrBlock": "10.91.0.0/16",
+        "EnableDnsSupport": true,
+        "EnableDnsHostnames": true,
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": {
+              "Ref": "AWS::StackName"
+            }
+          }
+        ]
+      }
+    },
+    "InternetGateway": {
+      "Type": "AWS::EC2::InternetGateway"
+    },
+    "GatewayAttachment": {
+      "Type": "AWS::EC2::VPCGatewayAttachment",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Vpc"
+        },
+        "InternetGatewayId": {
+          "Ref": "InternetGateway"
+        }
+      }
+    },
+    "Subnet": {
+      "Type": "AWS::EC2::Subnet",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Vpc"
+        },
+        "CidrBlock": "10.91.1.0/24",
+        "AvailabilityZone": "us-east-1a",
+        "MapPublicIpOnLaunch": true,
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": {
+              "Ref": "AWS::StackName"
+            }
+          }
+        ]
+      }
+    },
+    "Routes": {
+      "Type": "AWS::EC2::RouteTable",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Vpc"
+        }
+      }
+    },
+    "DefaultRoute": {
+      "Type": "AWS::EC2::Route",
+      "DependsOn": "GatewayAttachment",
+      "Properties": {
+        "RouteTableId": {
+          "Ref": "Routes"
+        },
+        "DestinationCidrBlock": "0.0.0.0/0",
+        "GatewayId": {
+          "Ref": "InternetGateway"
+        }
+      }
+    },
+    "RouteAssociation": {
+      "Type": "AWS::EC2::SubnetRouteTableAssociation",
+      "Properties": {
+        "RouteTableId": {
+          "Ref": "Routes"
+        },
+        "SubnetId": {
+          "Ref": "Subnet"
+        }
+      }
+    },
+    "SecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "Day 9 outbound-only lab, no inbound access",
+        "VpcId": {
+          "Ref": "Vpc"
+        }
+      }
+    },
+    "Role": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ec2.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+          }
+        ],
+        "Policies": [
+          {
+            "PolicyName": "Nova2LiteInference",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "bedrock:InvokeModel",
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:bedrock:us-east-1:${AWS::AccountId}:inference-profile/us.amazon.nova-2-lite-v1:0"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:bedrock:*::foundation-model/amazon.nova-2-lite-v1:0"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "Profile": {
+      "Type": "AWS::IAM::InstanceProfile",
+      "Properties": {
+        "Roles": [
+          {
+            "Ref": "Role"
+          }
+        ]
+      }
+    },
+    "Instance": {
+      "Type": "AWS::EC2::Instance",
+      "DependsOn": [
+        "DefaultRoute",
+        "RouteAssociation"
+      ],
+      "Properties": {
+        "ImageId": {
+          "Ref": "UbuntuAmi"
+        },
+        "InstanceType": "t3.medium",
+        "SubnetId": {
+          "Ref": "Subnet"
+        },
+        "SecurityGroupIds": [
+          {
+            "Ref": "SecurityGroup"
+          }
+        ],
+        "IamInstanceProfile": {
+          "Ref": "Profile"
+        },
+        "MetadataOptions": {
+          "HttpTokens": "required",
+          "HttpPutResponseHopLimit": 1
+        },
+        "BlockDeviceMappings": [
+          {
+            "DeviceName": "/dev/sda1",
+            "Ebs": {
+              "VolumeSize": 20,
+              "VolumeType": "gp3",
+              "Encrypted": true,
+              "DeleteOnTermination": true
+            }
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": {
+              "Ref": "AWS::StackName"
+            }
+          }
+        ],
+        "UserData": {
+          "Fn::Base64": "#!/bin/bash\nset -euxo pipefail\nexec > >(tee /var/log/day9-bootstrap.log) 2>&1\nexport DEBIAN_FRONTEND=noninteractive\nmkdir -p /opt/day9\nprintf '%s' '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' | base64 -d | tar xz -C /opt/day9\napt-get update -q\napt-get install -y python3-venv curl ca-certificates\npython3 -m venv /opt/day9/.venv\n/opt/day9/.venv/bin/pip install --disable-pip-version-check -r /opt/day9/requirements.txt\n# Ubuntu AWS images normally include the SSM agent; ensure it is running.\nsystemctl list-unit-files > /tmp/day9-systemd-units\nif grep -q '^snap.amazon-ssm-agent.amazon-ssm-agent.service' /tmp/day9-systemd-units; then\n  systemctl enable --now snap.amazon-ssm-agent.amazon-ssm-agent.service\nelif grep -q '^amazon-ssm-agent.service' /tmp/day9-systemd-units; then\n  systemctl enable --now amazon-ssm-agent.service\nelse\n  snap install amazon-ssm-agent --classic\n  snap start amazon-ssm-agent\nfi\ncurl --fail --location --retry 3 --max-time 120 https://get.k3s.io -o /tmp/day9-k3s-install.sh\nINSTALL_K3S_CHANNEL=stable sh /tmp/day9-k3s-install.sh server --disable traefik --disable servicelb --disable metrics-server\n# Pin Helm 3 for consistent CLI behavior; verify downloaded archive checksum.\ncd /tmp\nH=helm-v3.19.0-linux-amd64.tar.gz\ncurl -fL --retry 3 --max-time 120 \"https://get.helm.sh/$H\" -o \"$H\"\ncurl -fL --retry 3 --max-time 60 \"https://get.helm.sh/$H.sha256sum\" -o \"$H.sha256sum\"\necho \"$(awk '{print $1}' \"$H.sha256sum\")  $H\" | sha256sum -c -\ntar xzf \"$H\"\ninstall -m 0755 linux-amd64/helm /usr/local/bin/helm\nexport KUBECONFIG=/etc/rancher/k3s/k3s.yaml\nkubectl wait --for=condition=Ready node --all --timeout=240s\ncd /opt/day9\n/opt/day9/.venv/bin/python lab.py selftest\ntouch /opt/day9/READY\n"
+        }
+      }
+    }
+  },
+  "Outputs": {
+    "InstanceId": {
+      "Value": {
+        "Ref": "Instance"
+      }
+    },
+    "InstanceName": {
+      "Value": {
+        "Ref": "AWS::StackName"
+      }
+    }
+  }
+}
